@@ -14,6 +14,8 @@ A "tick" is one pass of the control loop at the current time:
 import hashlib
 import json
 import logging
+import math
+import re
 import threading
 from collections import defaultdict
 
@@ -40,7 +42,13 @@ from .provider import CapacityUnavailable
 
 log = logging.getLogger("broker")
 
+
+def _positive_finite(x) -> bool:
+    return isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+
+
 RETRY_TICK_S = 60  # while work is queued, look again at least every minute
+TEAM_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 class InvalidJob(ValueError):
@@ -84,12 +92,14 @@ class Broker:
     ) -> tuple[Job, bool]:
         """Returns (job, created). created is False when the key was seen before."""
         team = (team or "").strip().lower()
-        if not team:
-            raise InvalidJob("team is required")
+        if not TEAM_NAME.fullmatch(team):
+            raise InvalidJob("team must be 1-64 chars of a-z, 0-9, '-' or '_'")
         if gpus not in VALID_GPUS:
             raise InvalidJob(f"gpus must be one of {VALID_GPUS}")
-        if not estimated_minutes or estimated_minutes <= 0:
-            raise InvalidJob("estimated_minutes must be positive")
+        if not _positive_finite(estimated_minutes):
+            raise InvalidJob("estimated_minutes must be a positive number")
+        if run_minutes is not None and not _positive_finite(run_minutes):
+            raise InvalidJob("simulated_minutes must be a positive number")
         if priority not in PRIORITIES:
             raise InvalidJob(f"priority must be one of {list(PRIORITIES)}")
 
@@ -98,6 +108,7 @@ class Broker:
             "gpus": gpus,
             "estimated_minutes": estimated_minutes,
             "priority": priority,
+            "run_minutes": run_minutes,
         }
         request_hash = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
@@ -201,14 +212,16 @@ class Broker:
     def tick(self) -> None:
         with self.lock:
             now = self.clock.now()
+            # Save the clock first: everything this tick writes is stamped `now`,
+            # so after a crash the clock must not resume earlier than that.
+            with self.store.tx():
+                self.store.set_meta("clock", repr(now))
             self._sync_nodes(now)
             self._finish_jobs(now)
             starved = self._schedule(now)
             if starved and self._make_room(starved, now):
                 self._schedule(now)
             self._reap(now)
-            with self.store.tx():
-                self.store.set_meta("clock", repr(now))
 
     def next_event_time(self) -> float | None:
         """The earliest future moment when a tick could change something."""
@@ -261,6 +274,9 @@ class Broker:
         usage = self._usage()
         pending = self._pending_by_team(now)
         starved: set[str] = set()
+        # Teams with work but no node. Keep one slot free for each of them, so a
+        # team that already has nodes cannot take the last slots (any policy).
+        nodeless = {t for t in pending if not any(n.team == t for n in alive)}
 
         while pending:
             team = self._pick_team(pending, usage)
@@ -282,16 +298,20 @@ class Broker:
                 usage[team] += job.gpus
                 continue
             # c) launch a node, if under the cap and the provider cooperates
-            if len(alive) < self.s.max_nodes:
+            at_cap = len(alive) + len(nodeless - {team}) >= self.s.max_nodes
+            if not at_cap:
                 demand = job.gpus + sum(j.gpus for j in pending.get(team, []))
                 node = self._launch(team, job.gpus, demand, len(alive), now)
                 if node:
                     alive.append(node)
+                    nodeless.discard(team)
                     free[node.id] = node.gpus - job.gpus
                     usage[team] += job.gpus
-                continue
-            # d) at the cap; remember teams that own no node at all
-            if not any(n.team == team for n in alive):
+                    continue
+            # d) this job cannot start. Its team's later jobs wait too, so small
+            # jobs cannot keep filling the GPUs a bigger, earlier job needs.
+            pending.pop(team, None)
+            if at_cap and team in nodeless:
                 starved.add(team)
         return starved
 

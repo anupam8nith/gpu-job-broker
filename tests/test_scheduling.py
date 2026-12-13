@@ -104,3 +104,29 @@ def test_aging_lifts_old_low_priority_jobs(make_broker):
     b.advance_to(t0 + 61 * MIN)
     high, _ = b.submit("vision", 8, 60, "high")
     assert [j.id for j in b.queue()][:2] == [low.id, high.id]  # low has aged to high, and is older
+
+
+def test_freed_slot_goes_to_the_team_without_a_node_under_fifo(make_broker):
+    # Review finding: under fifo the drained slot went straight back to the big team.
+    b = make_broker(max_nodes=2, policy="fifo")
+    t0 = b.clock.now()
+    for _ in range(6):
+        b.submit("vision", 8, 600)
+    b.advance_to(t0 + 9 * MIN)
+    small, _ = b.submit("speech", 1, 30)
+    b.advance_to(t0 + 700 * MIN)
+    assert small.started_at is not None
+    assert small.started_at - small.submitted_at < 620 * MIN  # one vision job's length
+
+
+def test_big_job_is_not_starved_by_smaller_jobs_of_its_team(make_broker):
+    # Review finding: small jobs kept filling the node, so the 8-GPU job never ran.
+    b = make_broker(max_nodes=1)
+    t0 = b.clock.now()
+    b.submit("vision", 1, 60)
+    b.advance_to(t0 + 9 * MIN)
+    big, _ = b.submit("vision", 8, 60, priority="high")
+    for i in range(1, 145):  # a 1-GPU low job every 10 minutes for a day
+        b.advance_to(t0 + 9 * MIN + i * 10 * MIN)
+        b.submit("vision", 1, 30, priority="low")
+    assert big.started_at is not None

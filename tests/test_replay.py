@@ -1,5 +1,6 @@
 from broker import replay
 from broker.config import Settings
+from broker.core import InvalidJob
 
 
 def max_alive(nodes_intervals):
@@ -16,9 +17,9 @@ def test_trace_replay_smoke():
     assert notes["rows"] == 494
     assert notes["non_utc_timestamps"] == 15
     result = replay.run(rows, Settings())
-    assert result["duplicates_dropped"] == 13
+    assert result["duplicates_dropped"] == 14
     assert len(result["rejected"]) == 2
-    assert result["jobs"] == 494 - 13 - 2
+    assert result["jobs"] == 494 - 14 - 2
     assert len(result["waits"]["(all)"]) == result["jobs"]  # every valid job ran
     team_total = sum(c["total_cost"] for c in result["costs"].values())
     assert abs(team_total - result["provider_bill"]) < 1.0
@@ -48,7 +49,7 @@ def test_replay_never_exceeds_the_node_cap():
                 key=r["key"],
                 run_minutes=r["actual_minutes"],
             )
-        except Exception:
+        except InvalidJob:  # the two bad GPU counts
             pass
     intervals = [(n.launched_at, n.ended_at or b.clock.now()) for n in b.node_list()]
     # A node is "alive" from launch until terminated; at most 10 at once.

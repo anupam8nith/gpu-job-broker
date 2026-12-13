@@ -35,18 +35,22 @@ def load_trace(path: str):
     for line_no, r in enumerate(raw, start=2):
         if not r["submitted_at"].endswith("Z"):
             notes["non_utc_timestamps"] += 1
+        at = parse_ts(r["submitted_at"])
+        # Same moment and same fields -> same key -> the broker treats the copy as a
+        # retry. Built from the parsed UTC time, so a copy written with another
+        # time-zone offset is still caught.
+        fields = [repr(at)] + [v for k, v in r.items() if k != "submitted_at"]
         rows.append(
             {
                 "line": line_no,
-                "at": parse_ts(r["submitted_at"]),
+                "at": at,
                 "team": r["team"],
                 "gpus": int(r["gpus"]),
                 "estimated_minutes": float(r["estimated_minutes"]),
                 "actual_minutes": float(r["actual_minutes"]),
                 "priority": r["priority"],
                 "outcome": r["outcome"],
-                # Same row content -> same key -> broker treats the copy as a retry.
-                "key": hashlib.sha256(",".join(r.values()).encode()).hexdigest()[:32],
+                "key": hashlib.sha256(",".join(fields).encode()).hexdigest()[:32],
             }
         )
     notes["rows"] = len(rows)
@@ -168,9 +172,10 @@ def main(argv=None) -> None:
         f"- {notes['rows']} rows; {notes.get('non_utc_timestamps', 0)} had non-UTC offsets "
         "(converted to UTC).",
         f"- {notes['out_of_order_rows']} rows were earlier than the row before them (sorted).",
-        f"- {main_run['duplicates_dropped']} exact duplicate rows dropped by the idempotency key.",
+        f"- {main_run['duplicates_dropped']} duplicate rows (same moment and fields, even if "
+        "written with another time-zone offset) dropped by the idempotency key.",
         f"- {len(main_run['rejected'])} rows rejected: "
-        + "; ".join(f"line {ln} {t} asked for {g} GPUs" for ln, t, g, _ in main_run["rejected"]),
+        + "; ".join(f"line {ln} ({t}): {why}" for ln, t, _, why in main_run["rejected"]),
         "",
         f"## Chosen policy: fair share, idle timeout {base.idle_timeout_min:g} min",
         "",

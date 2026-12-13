@@ -1,0 +1,74 @@
+# Minimal Kubernetes deployment. One replica on purpose: the broker is the single
+# writer of its SQLite files, so the rollout strategy is Recreate (old pod stops,
+# then the new pod starts, reconciles with the provider and turns ready).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gpu-job-broker-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-job-broker
+  labels: {app: gpu-job-broker}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: gpu-job-broker}
+  template:
+    metadata:
+      labels: {app: gpu-job-broker}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: broker
+          image: ghcr.io/OWNER/REPO:COMMIT_SHA   # CI pushes this tag; the release step fills it in
+          ports: [{containerPort: 8000, name: http}]
+          env:
+            - {name: CLOCK_MODE, value: wall}
+            - {name: MAX_NODES, value: "10"}
+            - {name: IDLE_TIMEOUT_MIN, value: "10"}
+            - {name: POLICY, value: fair}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gpu-job-broker-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-job-broker
+spec:
+  selector: {app: gpu-job-broker}
+  ports: [{port: 80, targetPort: http, name: http}]

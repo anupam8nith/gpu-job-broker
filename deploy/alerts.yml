@@ -1,0 +1,54 @@
+# Prometheus alert rules. Thresholds follow the SLOs in docs/RUNBOOK.md.
+# Assumes a scrape job named gpu-job-broker (see the scrape config in docs/RUNBOOK.md).
+groups:
+  - name: gpu-job-broker
+    rules:
+      - alert: BrokerDown
+        # absent() also fires when the target is gone, e.g. the pod is stuck Pending.
+        expr: up{job="gpu-job-broker"} == 0 or absent(up{job="gpu-job-broker"})
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: Broker is not answering scrapes
+          runbook: docs/RUNBOOK.md#broker-down
+
+      - alert: QueueStuck
+        # A job has waited 30+ minutes although the fleet is below its node cap:
+        # the broker is not doing its job. Pages.
+        expr: >
+          broker_oldest_queued_job_age_seconds > 1800
+          and on() sum(broker_nodes_alive) < on() max(broker_max_nodes)
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: A job has been queued for over 30 minutes with free node slots
+          runbook: docs/RUNBOOK.md#queue-stuck
+
+      - alert: QueueLongAtCap
+        # Long waits because every node slot is busy. Real demand, a budget question,
+        # not an outage: a ticket, never a page.
+        expr: >
+          broker_oldest_queued_job_age_seconds > 1800
+          and on() sum(broker_nodes_alive) >= on() max(broker_max_nodes)
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: Jobs wait over 30 minutes because the fleet is at its node cap
+          runbook: docs/RUNBOOK.md#queue-stuck
+
+      - alert: ProviderCapacityTrouble
+        expr: max(broker_breaker_open) == 1
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: Provider launches keep failing for a node type
+          runbook: docs/RUNBOOK.md#provider-capacity
+
+      - alert: IdleSpendHigh
+        # More than 3 idle ready nodes for half an hour means the reaper or packing is off.
+        expr: broker_nodes_idle > 3
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: Several nodes are idle and still billing
+          runbook: docs/RUNBOOK.md#idle-spend

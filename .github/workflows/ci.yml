@@ -46,8 +46,9 @@ jobs:
           done
           docker logs broker
           exit 1
-      - name: Push to GitHub Container Registry (main only)
-        if: github.ref == 'refs/heads/main'
+      # Opt-in: set the repo variable PUSH_IMAGE=true once the package can be written to.
+      - name: Push to GitHub Container Registry (main only, opt-in)
+        if: github.ref == 'refs/heads/main' && vars.PUSH_IMAGE == 'true'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           image=ghcr.io/${{ github.repository }}:${{ github.sha }}

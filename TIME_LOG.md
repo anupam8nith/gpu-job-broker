@@ -18,7 +18,17 @@ not hours of hand-written work.
 | Walkthrough for Anupam (kept outside the repo) | 08:15 | 08:16 | |
 | Commit in small steps, build and verify submission.bundle | 08:22 | 08:23 | 14 commits |
 | Design decisions section (Anupam's ask) and final bundle | 08:23 | 08:24 | |
-| Anupam's own reading and study time | | | to be added by Anupam |
 
 **Total:** 07:32 to 08:24 UTC on 2026-12-13, about 52 minutes of AI-assisted
 wall-clock time for build, review, fixes, tests, docs and packaging.
+
+## My own time (self-reported, not from the session)
+
+| What | Time |
+|---|---|
+| Reading and understanding the problem and the research pack, and giving input on the design decisions (why this, not that) | about 1 h 10 min |
+| Reviewing the code, docs and replay results | about 50 min |
+| **My total** | **about 2 hours** |
+
+**Overall:** about 2 hours of my own time plus about 52 minutes of AI-assisted build time,
+so about 2 h 50 min in all.

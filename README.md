@@ -317,5 +317,6 @@ no longer support, a background loop that stopped after one error), and each was
 regression test. I set the direction and asked for the review.
 
 Time, from [TIME_LOG.md](TIME_LOG.md): started 2026-12-13 07:32 UTC, finished 08:24 UTC,
-about 52 minutes of AI-assisted wall-clock time. My own reading and study time comes on top
-of that and is listed separately in the log.
+about 52 minutes of AI-assisted wall-clock time. On top of that I spent about 2 hours of my
+own time: about 1 h 10 min reading the problem and the research and giving input on the design
+decisions, and the rest reviewing. About 2 h 50 min in all.

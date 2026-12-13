@@ -1,0 +1,56 @@
+// Delivery track: from a push to a running, watched service.
+// Regenerate: make diagrams   (needs Graphviz: dot)
+digraph delivery {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=20, labelloc=t, pad=0.4, nodesep=0.45, ranksep=0.5, compound=true,
+         label="3. Delivery: build, ship, run, watch", bgcolor="white"];
+  node  [fontname="DejaVu Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="#ffffff", color="#5b6b7a", penwidth=1.2, margin="0.16,0.08"];
+  edge  [fontname="DejaVu Sans", fontsize=10, color="#5b6b7a", fontcolor="#38424d"];
+
+  push  [label="git push to main\nor pull request", fillcolor="#eef4fb"];
+  local [label="Local: make run\nor docker compose up", fillcolor="#f2f2f2"];
+  {rank=same; push; local;}
+
+  subgraph cluster_ci {
+    label="GitHub Actions  (.github/workflows/ci.yml)"; style="rounded,filled"; fillcolor="#f3f8ef"; color="#a9c79a"; fontsize=14;
+    subgraph cluster_test {
+      label="job: test   (Python 3.11 and 3.12)"; style="rounded,filled"; fillcolor="#ffffff"; color="#a9c79a"; fontsize=12;
+      lint [label="make lint\n(ruff check, ruff format --check)"];
+      test [label="make test\n(pytest, 37 tests)"];
+      rep  [label="Trace replay smoke test\nreplay.md kept as artifact"];
+      {rank=same; lint; test; rep;}
+      lint -> test -> rep;
+    }
+    subgraph cluster_img {
+      label="job: image   (runs after test passes)"; style="rounded,filled"; fillcolor="#ffffff"; color="#a9c79a"; fontsize=12;
+      build [label="docker build\nmulti-stage python:3.12-slim\nnon-root uid 10001"];
+      smoke [label="Run the container,\nwait for /readyz"];
+      ghcr  [label="Push to GHCR, tag = commit SHA\nmain only, opt-in:\nrepo variable PUSH_IMAGE=true", style="rounded,dashed,filled"];
+      {rank=same; build; smoke; ghcr;}
+      build -> smoke -> ghcr;
+    }
+    rep -> build [ltail=cluster_test, lhead=cluster_img];
+  }
+
+  subgraph cluster_run {
+    label="Run  (deploy/k8s.yaml)"; style="rounded,filled"; fillcolor="#f6f0fa"; color="#b9a2cc"; fontsize=14;
+    svc  [label="Service :8000"];
+    dep  [label="Deployment: 1 replica, Recreate\n(one SQLite writer at a time)\nread-only root filesystem\nprobes: /readyz, /healthz"];
+    pvc  [label="PersistentVolumeClaim\nbroker.db + provider.db", shape=cylinder, style=filled];
+    {rank=same; svc; dep; pvc;}
+    svc -> dep -> pvc;
+  }
+
+  subgraph cluster_watch {
+    label="Watch  (deploy/alerts.yml, docs/RUNBOOK.md)"; style="rounded,filled"; fillcolor="#fbefef"; color="#d3a3a3"; fontsize=14;
+    prom [label="Prometheus scrapes /metrics"];
+    page [label="Page (users are hurt)\nBrokerDown after 2 min\nQueueStuck: a job waits 30+ min\nwhile below the node cap", fillcolor="#fde2e2"];
+    tick [label="Ticket (not urgent)\nQueueLongAtCap\nProviderCapacityTrouble\nIdleSpendHigh"];
+    book [label="RUNBOOK.md\nSLOs, backup, restart, fixes"];
+    {rank=same; page; tick;}
+    prom -> page; prom -> tick; page -> book; tick -> book;
+  }
+
+  push -> lint [lhead=cluster_test];
+  ghcr -> dep  [label="set the image tag\nand apply", ltail=cluster_img, lhead=cluster_run];
+  dep  -> prom [label="metrics", style=dashed, lhead=cluster_watch];
+}

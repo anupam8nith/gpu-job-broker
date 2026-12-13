@@ -1,0 +1,59 @@
+// Control loop, scheduling decisions and lifecycles. Matches core.py tick().
+// Regenerate: make diagrams   (needs Graphviz: dot)
+digraph scheduling {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=20, labelloc=t, pad=0.4, nodesep=0.35, ranksep=0.4, compound=true,
+         label="2. Control loop, scheduling and lifecycles", bgcolor="white"];
+  node  [fontname="DejaVu Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="#ffffff", color="#5b6b7a", penwidth=1.2, margin="0.16,0.08"];
+  edge  [fontname="DejaVu Sans", fontsize=10, color="#5b6b7a", fontcolor="#38424d"];
+
+  subgraph cluster_tick {
+    label="tick()  runs on every submit / cancel / complete, at each simulated event, and every 5 s in wall mode";
+    style="rounded,filled"; fillcolor="#f3f8ef"; color="#a9c79a"; fontsize=13;
+    t0 [label="1. Save the clock\n(time never goes back after a crash)"];
+    t1 [label="2. Sync nodes with the provider\nbooting -> ready, duds terminated,\nlost nodes: their jobs go back to the queue"];
+    t2 [label="3. Finish jobs whose time is up"];
+    t3 [label="4. Schedule  (see right)", fillcolor="#fff7e0", color="#c9a227", penwidth=1.6];
+    t4 [label="5. Make room for a team with work and no node\nend an idle node now, else drain a node\nof the team holding the most (never its last)"];
+    t5 [label="6. Reap nodes idle for IDLE_TIMEOUT_MIN (10 min)\nand drained nodes once empty"];
+    t0 -> t1 -> t2 -> t3 -> t4 -> t5;
+    t4 -> t3 [label="slot freed:\nschedule again", style=dashed, constraint=false];
+  }
+
+  subgraph cluster_sched {
+    label="4. Schedule: for each queued job"; style="rounded,filled"; fillcolor="#fff9ea"; color="#d8c27a"; fontsize=13;
+    pick  [label="Pick the team: weighted fair share\n(fewest GPUs in use per TEAM_WEIGHTS)\nthen its next job: priority inside the team,\n+1 level per 30 min waited, then oldest first"];
+    q1    [label="A ready node of\nthis team has room?", shape=diamond, style=filled, fillcolor="#ffffff", margin="0.05,0.05"];
+    q2    [label="A booting node of\nthis team will have room?", shape=diamond, style=filled, fillcolor="#ffffff", margin="0.05,0.05"];
+    q3    [label="Under the 10-node cap?\n(booting nodes count, and one slot\nis held per team with no node)", shape=diamond, style=filled, fillcolor="#ffffff", margin="0.05,0.05"];
+    start [label="Start now on the fullest\nnode that fits (best fit)", fillcolor="#e3f3e0"];
+    wait  [label="Wait for that node", fillcolor="#eef4fb"];
+    launch[label="Launch a node for this team\nsize: team's waiting demand, or gpu-l\nif bursting or fewer than 3 slots left\nbreaker open: try another type, else wait", fillcolor="#eef4fb"];
+    block [label="Job waits, and so do its team's later jobs\n(no backfill). Team has no node: ask Make room", fillcolor="#fbefef"];
+    pick -> q1;
+    q1 -> start [label="yes"];
+    q1 -> q2 [label="no"];
+    q2 -> wait [label="yes"];
+    q2 -> q3 [label="no"];
+    q3 -> launch [label="yes"];
+    q3 -> block [label="no"];
+  }
+
+
+  subgraph cluster_life {
+    label="Lifecycles (models.py)"; style="rounded,filled"; fillcolor="#f6f0fa"; color="#b9a2cc"; fontsize=13;
+    jq [label="queued"]; jr [label="running"]; js [label="succeeded"]; jf [label="failed"]; jc [label="cancelled"];
+    jq -> jr; jr -> js; jr -> jf; jq -> jc; jr -> jc;
+    jr -> jq [label="node lost:\nretry", style=dashed];
+    nb [label="booting"]; nr [label="ready"]; nt [label="terminated"]; nl [label="launch_failed"];
+    nb -> nr [label="4 to 8 min"]; nb -> nl [label="dud"];
+    nr -> nt [label="idle 10 min, drained,\nslot freed, or lost"];
+  }
+
+  subgraph cluster_start {
+    label="On start-up: reconcile()"; style="rounded,filled"; fillcolor="#f2f2f2"; color="#b5b5b5"; fontsize=13;
+    rc [label="Adopt nodes launched under our client token\nDrop launch intents the provider never got\nTerminate provider nodes we have no record of (cost kept as _orphan)\nRequeue jobs whose node is gone\nResume the saved simulated clock"];
+  }
+
+  t5 -> rc [style=invis];
+  launch -> jq [style=invis];
+}

@@ -4,11 +4,30 @@ A small service that takes GPU jobs from teams, places them on rented nodes, sta
 nodes to keep the bill down, and reports cost per team. It runs against a fake cloud provider
 on a simulated clock, so a full week of traffic replays in a few seconds.
 
+- **Diagrams:** [what was built, at a glance](#at-a-glance)
 - **Why I chose this over that:** [Design decisions: why this, not that](#design-decisions-why-this-not-that)
 - **Language:** Python 3.11+, FastAPI, SQLite. No other runtime dependencies.
 - **Results of the week-long trace:** [docs/REPLAY.md](docs/REPLAY.md)
 - **How to run it in production:** [docs/RUNBOOK.md](docs/RUNBOOK.md)
 - **Time spent and how it was built:** [TIME_LOG.md](TIME_LOG.md) and the last section below
+
+## At a glance
+
+Three diagrams, one concern each. Sources are the `.dot` files in
+[docs/diagrams](docs/diagrams); `make diagrams` redraws them (needs Graphviz).
+
+**1. Architecture:** the parts, what each one owns, and who calls whom.
+
+![Architecture](docs/diagrams/1-architecture.png)
+
+**2. Control loop and scheduling:** the six steps of every tick, how the next job is chosen and
+placed, the job and node lifecycles, and what happens on restart.
+
+![Control loop and scheduling](docs/diagrams/2-scheduling.png)
+
+**3. Delivery:** CI, the image, the Kubernetes deployment and the alerts.
+
+![Delivery](docs/diagrams/3-delivery.png)
 
 ## Quick start
 

@@ -1,0 +1,53 @@
+// Architecture: what runs where and who talks to whom.
+// Regenerate: make diagrams   (needs Graphviz: dot)
+digraph architecture {
+  graph [rankdir=LR, fontname="DejaVu Sans", fontsize=20, labelloc=t, pad=0.4, nodesep=0.45, ranksep=0.7,
+         label="1. Architecture: one process, one Broker class, two SQLite files", bgcolor="white"];
+  node  [fontname="DejaVu Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="#ffffff", color="#5b6b7a", penwidth=1.2, margin="0.18,0.10"];
+  edge  [fontname="DejaVu Sans", fontsize=10, color="#5b6b7a", fontcolor="#38424d"];
+
+  subgraph cluster_in {
+    label="Callers"; style="rounded,filled"; fillcolor="#eef4fb"; color="#9fb7d3"; fontsize=14;
+    teams  [label="Teams / clients\nPOST /jobs (Idempotency-Key)\ncancel, complete, queue, nodes"];
+    trace  [label="Week trace CSV\ndata/01a_trace.csv"];
+  }
+
+  subgraph cluster_app {
+    label="Broker process (container, 1 replica)"; style="rounded,filled"; fillcolor="#f3f8ef"; color="#a9c79a"; fontsize=14;
+    api    [label="api.py  (FastAPI)\ninput checks, 422 without echo\n/healthz  /readyz  /metrics\nwall mode: ticker every 5 s"];
+    replay [label="replay.py\nclean rows (bad, duplicate)\ndrive the simulated clock\nwrite docs/REPLAY.md"];
+    core   [label="core.py  Broker\none lock, one control loop: tick()\nsync, finish, schedule,\nmake room, reap\nsubmit / cancel / complete", fillcolor="#fff7e0", color="#c9a227", penwidth=1.6];
+    clock  [label="clock.py\nsimulated (jumps to next event)\nor wall clock"];
+    breaker[label="breaker.py\nper node type\nopens after 3 failures\nretry 1 to 10 min, jittered"];
+    cost   [label="cost.py\nbill split into buckets:\nused, stranded, idle,\nstartup, failed, minimum"];
+  }
+
+  subgraph cluster_data {
+    label="State"; style="rounded,filled"; fillcolor="#f6f0fa"; color="#b9a2cc"; fontsize=14;
+    store  [label="store.py  ->  broker.db\nSQLite WAL, synchronous=FULL\njobs, nodes, runs, events,\nidempotency_keys, meta (clock)", shape=cylinder, style=filled, fillcolor="#ffffff"];
+  }
+
+  subgraph cluster_cloud {
+    label="Fake cloud"; style="rounded,filled"; fillcolor="#fbefef"; color="#d3a3a3"; fontsize=14;
+    provider [label="provider.py  FakeProvider\nown provider.db (survives restarts)\nboot 4 to 8 min, 3% duds\nbursty CapacityUnavailable\nper-second billing, 10 min minimum\ngpu-s 1 GPU, gpu-m 4, gpu-l 8"];
+  }
+
+  subgraph cluster_obs {
+    label="Operations"; style="rounded,filled"; fillcolor="#f2f2f2"; color="#b5b5b5"; fontsize=14;
+    prom   [label="Prometheus scrape\n+ deploy/alerts.yml"];
+    k8s    [label="Kubernetes probes\nreadiness: /readyz\nliveness: /healthz"];
+  }
+
+  teams  -> api     [label="HTTP JSON"];
+  trace  -> replay;
+  api    -> core    [label="calls under lock"];
+  replay -> core    [label="same class as the API"];
+  core   -> clock;
+  core   -> store   [label="every change in\none transaction"];
+  core   -> breaker [label="may I launch?"];
+  core   -> provider[label="launch (intent saved first),\nstatus, terminate"];
+  cost   -> store   [label="reads nodes + runs", dir=back, style=dashed];
+  api    -> cost    [label="GET /reports/cost", style=dashed];
+  api    -> prom    [label="/metrics", style=dashed];
+  api    -> k8s     [label="probes", style=dashed];
+}

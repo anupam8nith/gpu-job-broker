@@ -262,9 +262,9 @@ Full tables in [docs/REPLAY.md](docs/REPLAY.md). Fair share, 10-minute idle time
 
 - **Package:** `Dockerfile` (two stages, slim, non-root, health check), `docker-compose.yml`
   with a volume for the database.
-- **Ship:** `.github/workflows/ci.yml` lints, tests on Python 3.10 and 3.12, runs the replay
-  as a smoke test, builds the image, starts it and waits for `/readyz`, and pushes to GHCR from
-  `main`.
+- **Ship:** `.github/workflows/ci.yml` lints, tests on Python 3.11 and 3.12, runs the replay
+  as a smoke test, builds the image, starts it and waits for `/readyz`. Pushing to GHCR from
+  `main` is opt-in: set the repo variable `PUSH_IMAGE` to `true`.
 - **Run:** `deploy/k8s.yaml` (one replica, `Recreate`, persistent volume, probes, locked-down
   security context), `deploy/alerts.yml` (two paging alerts, three tickets), JSON logs, and
   [docs/RUNBOOK.md](docs/RUNBOOK.md) with service levels, backup, rollback and what to do for

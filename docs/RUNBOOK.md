@@ -28,9 +28,9 @@ Prometheus scrape config the alerts expect:
 
 ## Deploy and roll back
 
-- CI (`.github/workflows/ci.yml`) runs lint, tests and a trace replay on Python 3.10 and 3.12,
+- CI (`.github/workflows/ci.yml`) runs lint, tests and a trace replay on Python 3.11 and 3.12,
   then builds the image, starts it and waits for `/readyz`. On `main` it pushes the image to
-  GHCR tagged with the commit SHA.
+  GHCR tagged with the commit SHA, only when the repo variable `PUSH_IMAGE` is `true`.
 - Release: set the image tag in `deploy/k8s.yaml` and apply. The strategy is `Recreate`
   because only one process may write the database. Expect a few seconds of downtime: clients
   retry submits with the same `Idempotency-Key`, so no job is lost or doubled.

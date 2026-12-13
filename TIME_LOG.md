@@ -16,7 +16,9 @@ not hours of hand-written work.
 | Fix review findings, add regression tests, refresh replay and docs | 08:07 | 08:14 | 37 tests passing |
 | Clean-copy test (fresh venv, lint, tests, replay, server in wall mode) | 08:14 | 08:15 | 13 s end to end |
 | Walkthrough for Anupam (kept outside the repo) | 08:15 | 08:16 | |
+| Commit in small steps, build and verify submission.bundle | 08:22 | 08:23 | 14 commits |
+| Design decisions section (Anupam's ask) and final bundle | 08:23 | 08:24 | |
 | Anupam's own reading and study time | | | to be added by Anupam |
 
-**Total so far:** 07:32 to 08:16 UTC on 2026-12-13, about 44 minutes of AI-assisted
-wall-clock time for build, review, fixes, tests and docs. Committing and packaging come after.
+**Total:** 07:32 to 08:24 UTC on 2026-12-13, about 52 minutes of AI-assisted
+wall-clock time for build, review, fixes, tests, docs and packaging.

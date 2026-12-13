@@ -4,6 +4,7 @@ A small service that takes GPU jobs from teams, places them on rented nodes, sta
 nodes to keep the bill down, and reports cost per team. It runs against a fake cloud provider
 on a simulated clock, so a full week of traffic replays in a few seconds.
 
+- **Why I chose this over that:** [Design decisions: why this, not that](#design-decisions-why-this-not-that)
 - **Language:** Python 3.11+, FastAPI, SQLite. No other runtime dependencies.
 - **Results of the week-long trace:** [docs/REPLAY.md](docs/REPLAY.md)
 - **How to run it in production:** [docs/RUNBOOK.md](docs/RUNBOOK.md)
@@ -38,6 +39,74 @@ With Docker: `docker compose up --build`.
 In simulation a job ends after its estimate unless you pass `simulated_minutes` (the trace's
 `actual_minutes`) or call `/complete`.
 
+## Design decisions: why this, not that
+
+The short version of every choice I made, what I turned down, and what it costs. The numbers
+come from the week-long replay ([docs/REPLAY.md](docs/REPLAY.md)). More detail on each is in
+[Details behind the decisions](#details-behind-the-decisions).
+
+**1. A node belongs to one team for its whole life, not shared nodes with isolation.**
+Security said never share a machine across teams, so I treated it as the one hard rule.
+Containers or GPU partitioning on a shared node would still put two teams on one machine.
+The cost is real: about 1,091 of the 3,593 week bill is stranded GPUs, mostly small jobs from
+quiet teams that each need their own node.
+
+**2. Booting nodes count against the 10-node cap, not only ready ones.**
+The provider bills from launch, and a booting node becomes a real node in 4 to 8 minutes, so
+counting only ready nodes could put more than 10 billable nodes on the bill. I also hold one
+slot for any team with queued work and no node, and free one if the fleet is full.
+The cost: during a burst the broker launches less, so the bursting team (vision) waits longer.
+
+**3. Weighted fair share between teams, not FIFO.**
+To be honest, the two come out close: total 3,593 vs 3,602, overall p90 wait 64.4 vs 63.6
+minutes. The slot rule in point 2 does most of the work. Fair share still protects the small
+teams' tails (platform p90 7.3 vs 12.5 minutes), costs nothing extra, and is simple to explain.
+The cost is paid by the team that bursts: vision's median wait is 19.6 minutes vs 9.0 under FIFO.
+
+**4. Priority only inside a team, not across teams.**
+nlp marks 71% of its jobs as high, so cross-team priority would reward whoever labels the most
+jobs high. Priority never stops a running job either, because that wastes paid GPU time. Jobs
+gain a level for every 30 minutes they wait, so low jobs are not stuck forever.
+The cost: a truly urgent job cannot jump another team's queue.
+
+**5. SQLite in WAL mode, not Postgres or Redis.**
+One process, one writer, at most 10 nodes. Every change is one transaction, and launch intent
+is written before calling the provider, so a restart loses nothing. No extra database for the
+platform team to run or get paged for.
+The cost: one replica only, no high availability. If we need two replicas, I would move to
+Postgres; the store sits behind one class, so that change stays in one place.
+
+**6. Idle timeout of 10 minutes, not 2 or 30.**
+I replayed both. 2 minutes saves 7% (3,343) but waits get worse, because nodes are ended just
+before the next job arrives and a new one takes 4 to 8 minutes to boot. 30 minutes costs 8%
+more (3,863) and waits also get worse, because idle nodes hold slots other teams need.
+The cost: some idle spend remains (163 for the week), billed to the team that owns the node.
+
+**7. A circuit breaker per node type with jittered backoff, not retrying on every tick.**
+Capacity errors come in bursts. Retrying every tick would hammer the provider and fill the
+logs. The breaker opens after 3 failures in a row and retries after a growing wait of 1 to 10
+minutes with jitter, and while one type is out the broker tries other types that fit.
+The cost: when a bad spell ends, we can wait up to one backoff before launching again.
+
+**8. Bigger nodes when a team is bursting, not always the right size.**
+When a team already has a node booting, or fewer than 3 slots are left, I launch the largest
+node. A side run without this rule was 14% cheaper (3,142) but the overall p90 wait more than
+doubled (141 vs 64 minutes). I kept the rule, because waits over two hours are not acceptable.
+The cost: more stranded GPUs.
+
+**9. A simulated clock that jumps between events, driving the real scheduler.**
+The replay calls the same Broker class as the API, so it measures the real code, not a model
+of it. The clock jumps to the next event, so a week runs in seconds, and the fake provider is
+seeded, so every run gives the same numbers.
+The cost: no real network delays or concurrent requests. The wall-clock mode is there for
+running it as a real service.
+
+**10. Interruptible nodes designed, not built.**
+The design is written below. I did not build it because the trace has no flag saying which
+jobs can checkpoint, so I could not measure the savings honestly, and untested code would
+weaken the submission.
+The cost: the cheaper capacity is left on the table for now.
+
 ## How it works
 
 One `Broker` class in `broker/core.py` holds the state in memory and writes every change
@@ -66,7 +135,7 @@ repeat exactly.
 and retries after a growing, jittered wait (1 to 10 minutes). While it is open the broker
 tries the other node types that fit, and jobs simply wait in the queue. Nothing crashes.
 
-## Decisions
+## Details behind the decisions
 
 ### How much each voice counts
 
@@ -247,6 +316,6 @@ job that could wait forever behind small ones, CI pinned to a Python version the
 no longer support, a background loop that stopped after one error), and each was fixed with a
 regression test. I set the direction and asked for the review.
 
-Time, from [TIME_LOG.md](TIME_LOG.md): started 2026-12-13 07:32 UTC, finished 08:16 UTC,
-about 44 minutes of AI-assisted wall-clock time. My own reading and study time comes on top
+Time, from [TIME_LOG.md](TIME_LOG.md): started 2026-12-13 07:32 UTC, finished 08:24 UTC,
+about 52 minutes of AI-assisted wall-clock time. My own reading and study time comes on top
 of that and is listed separately in the log.

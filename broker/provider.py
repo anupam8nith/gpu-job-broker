@@ -15,6 +15,7 @@ Randomness is seeded and keyed by a persisted call counter, so a run is
 reproducible and stays reproducible across restarts.
 """
 
+import os
 import random
 import sqlite3
 
@@ -36,6 +37,8 @@ class FakeProvider:
     def __init__(self, path: str, clock, seed: int = 42):
         self.clock = clock
         self.seed = seed
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")

@@ -4,6 +4,8 @@ Every knob has a safe default so `python -m broker...` works with no setup.
 Bad values fail fast at start-up instead of misbehaving later.
 """
 
+import logging
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -13,7 +15,7 @@ def _team_weights(raw: str) -> dict[str, float]:
     weights: dict[str, float] = {}
     for part in filter(None, (p.strip() for p in raw.split(","))):
         name, _, value = part.partition("=")
-        weights[name.strip()] = float(value)
+        weights[name.strip().lower()] = float(value)  # team names are lower case
     return weights
 
 
@@ -40,8 +42,13 @@ class Settings:
             raise ValueError("POLICY must be fair, fifo or priority")
         if self.clock_mode not in ("sim", "wall"):
             raise ValueError("CLOCK_MODE must be sim or wall")
-        if any(w <= 0 for w in self.team_weights.values()):
-            raise ValueError("TEAM_WEIGHTS must all be positive")
+        if self.aging_step_min <= 0:
+            raise ValueError("AGING_STEP_MIN must be more than 0")
+        if not all(math.isfinite(w) and w > 0 for w in self.team_weights.values()):
+            raise ValueError("TEAM_WEIGHTS must all be positive numbers")
+        self.log_level = self.log_level.upper()
+        if not isinstance(logging.getLevelName(self.log_level), int):
+            raise ValueError("LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
         return self
 
 

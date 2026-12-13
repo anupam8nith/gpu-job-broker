@@ -6,9 +6,13 @@ Run:  uvicorn broker.api:app --port 8000      (docs at /docs)
 import asyncio
 import contextlib
 import logging
+import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .breaker import Breaker
@@ -19,19 +23,23 @@ from .models import NODE_TYPES, QUEUED, READY, RUNNING
 from .service import build_broker, report
 
 TICK_INTERVAL_S = 5  # wall-clock mode only
+TICK_STALE_S = 60  # wall mode: not ready if the loop has not ticked for this long
+MAX_MINUTES = 60 * 24 * 30  # a job can run for days, but not for more than 30 of them
+
+log = logging.getLogger("broker")
 
 
 class SubmitRequest(BaseModel):
     team: str = Field(min_length=1, max_length=64)
     gpus: int
-    estimated_minutes: float = Field(gt=0)
+    estimated_minutes: float = Field(gt=0, le=MAX_MINUTES, allow_inf_nan=False)
     priority: str = "normal"
     # Simulation only: how long the job "really" runs. Default: its estimate.
-    simulated_minutes: float | None = Field(default=None, gt=0)
+    simulated_minutes: float | None = Field(default=None, gt=0, le=MAX_MINUTES, allow_inf_nan=False)
 
 
 class CompleteRequest(BaseModel):
-    outcome: str = "succeeded"
+    outcome: Literal["succeeded", "failed"] = "succeeded"
 
 
 class AdvanceRequest(BaseModel):
@@ -78,8 +86,9 @@ def create_app(broker: Broker | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.broker = broker or build_broker(settings)
         ticker = None
+        app.state.last_tick = time.monotonic()
         if settings.clock_mode == "wall":
-            ticker = asyncio.create_task(_tick_forever(app.state.broker))
+            ticker = asyncio.create_task(_tick_forever(app))
         yield
         if ticker:
             ticker.cancel()
@@ -90,6 +99,12 @@ def create_app(broker: Broker | None = None) -> FastAPI:
 
     def b() -> Broker:
         return app.state.broker
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(request: Request, exc: RequestValidationError):
+        # Leave out the rejected input: it may not even be valid JSON (1e309 is inf).
+        errors = [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     @app.post("/jobs", status_code=201)
     def submit(
@@ -112,26 +127,30 @@ def create_app(broker: Broker | None = None) -> FastAPI:
             raise HTTPException(409, str(e)) from e
         if not created:
             response.status_code = 200  # replay of an earlier request
-        return job_view(job)
+        with b().lock:
+            return job_view(job)
 
     @app.get("/jobs/{job_id}")
     def get_job(job_id: str):
         try:
-            return job_view(b().get(job_id))
+            with b().lock:  # the views read live objects: hold the lock
+                return job_view(b().get(job_id))
         except NotFound as e:
             raise HTTPException(404, "job not found") from e
 
     @app.post("/jobs/{job_id}/cancel")
     def cancel(job_id: str):
         try:
-            return job_view(b().cancel(job_id))
+            with b().lock:
+                return job_view(b().cancel(job_id))
         except NotFound as e:
             raise HTTPException(404, "job not found") from e
 
     @app.post("/jobs/{job_id}/complete")
     def complete(job_id: str, req: CompleteRequest):
         try:
-            return job_view(b().complete(job_id, req.outcome))
+            with b().lock:
+                return job_view(b().complete(job_id, req.outcome))
         except NotFound as e:
             raise HTTPException(404, "job not found") from e
         except InvalidJob as e:
@@ -139,11 +158,13 @@ def create_app(broker: Broker | None = None) -> FastAPI:
 
     @app.get("/queue")
     def queue():
-        return [job_view(j) for j in b().queue()]
+        with b().lock:
+            return [job_view(j) for j in b().queue()]
 
     @app.get("/nodes")
     def nodes(include_ended: bool = False):
-        return [node_view(b(), n) for n in b().node_list() if include_ended or n.alive]
+        with b().lock:
+            return [node_view(b(), n) for n in b().node_list() if include_ended or n.alive]
 
     @app.get("/reports/cost")
     def cost(
@@ -183,6 +204,8 @@ def create_app(broker: Broker | None = None) -> FastAPI:
             raise HTTPException(503, f"database not available: {e}") from e
         if not broker_.ready_checked:
             raise HTTPException(503, "start-up reconcile not finished")
+        if settings.clock_mode == "wall" and time.monotonic() - app.state.last_tick > TICK_STALE_S:
+            raise HTTPException(503, "control loop has not ticked recently")
         return {"status": "ready"}
 
     @app.get("/metrics")
@@ -192,9 +215,15 @@ def create_app(broker: Broker | None = None) -> FastAPI:
     return app
 
 
-async def _tick_forever(broker: Broker) -> None:
+async def _tick_forever(app: FastAPI) -> None:
+    """Wall mode: run the control loop every few seconds. One failed tick (say, a
+    full disk) is logged and retried; /readyz turns red if ticks keep failing."""
     while True:
-        await asyncio.to_thread(broker.tick)
+        try:
+            await asyncio.to_thread(app.state.broker.tick)
+            app.state.last_tick = time.monotonic()
+        except Exception:
+            log.exception("tick failed")
         await asyncio.sleep(TICK_INTERVAL_S)
 
 
@@ -224,6 +253,8 @@ def render_metrics(broker: Broker) -> str:
                 count = sum(1 for n in alive if n.type == t and n.state == state)
                 lines.append(f'broker_nodes_alive{{type="{t}",state="{state}"}} {count}')
         idle = sum(1 for n in alive if n.state == READY and not broker._jobs_on(n))
+        lines.append("# TYPE broker_max_nodes gauge")
+        lines.append(f"broker_max_nodes {broker.s.max_nodes}")
         lines.append("# TYPE broker_nodes_idle gauge")
         lines.append(f"broker_nodes_idle {idle}")
         lines.append("# TYPE broker_breaker_open gauge")

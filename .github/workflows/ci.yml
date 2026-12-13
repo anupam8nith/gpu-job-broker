@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: make lint
+      - run: make test
+      - name: Trace replay smoke test
+        run: python -m broker.replay data/01a_trace.csv --out replay.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ matrix.python }}
+          path: replay.md
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t gpu-job-broker:${{ github.sha }} .
+      - name: Container starts and reports ready
+        run: |
+          docker run -d --name broker -p 8000:8000 gpu-job-broker:${{ github.sha }}
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8000/readyz && exit 0
+            sleep 1
+          done
+          docker logs broker
+          exit 1
+      - name: Push to GitHub Container Registry (main only)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=ghcr.io/${{ github.repository }}:${{ github.sha }}
+          image=$(echo "$image" | tr '[:upper:]' '[:lower:]')
+          docker tag gpu-job-broker:${{ github.sha }} "$image"
+          docker push "$image"

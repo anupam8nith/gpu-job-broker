@@ -6,7 +6,7 @@ runs in seconds. Production would use WallClock.
 """
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 class SimClock:
@@ -34,11 +34,11 @@ def parse_ts(value: str) -> float:
     """ISO 8601 text to epoch seconds. Offsets like +01:00 are honoured."""
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)  # assumption: no offset means UTC
+        dt = dt.replace(tzinfo=UTC)  # assumption: no offset means UTC
     return dt.timestamp()
 
 
 def iso(t: float | None) -> str | None:
     if t is None:
         return None
-    return datetime.fromtimestamp(t, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(t, tz=UTC).isoformat().replace("+00:00", "Z")
